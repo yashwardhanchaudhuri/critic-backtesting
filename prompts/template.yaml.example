@@ -1,0 +1,99 @@
+# Replace every placeholder with your own instructions.
+# Keep the named template fields shown below.
+agip:
+  pass1_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  pass1_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {title}
+    {abstract}
+  pass2_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {persona}
+  pass2_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {title}
+    {paper_text}
+    {patterns_block}
+  patterns: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {patterns_text}
+base_critic:
+  system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {title}
+    {paper_text}
+ablation:
+  neutral_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  generic_persona: |-
+    REPLACE_WITH_YOUR_PROMPT
+  checklist_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {checklist}
+issue_judge:
+  system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  coverage_checklist: |-
+    REPLACE_WITH_YOUR_PROMPT
+  user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {coverage_checklist}
+    {payload}
+source_holdout:
+  inventory_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  inventory_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {paper_id}
+    {title}
+    {sources}
+  score_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  score_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {concerns}
+    {held_out_text}
+pooled_judge:
+  union_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  union_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {title}
+    {existing_topics}
+    {sources}
+  score_system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  score_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {title}
+    {issues}
+    {review_s1}
+    {review_s2}
+reviewer2:
+  system: |-
+    REPLACE_WITH_YOUR_PROMPT
+  question_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {system}
+    {content}
+    {prior_block}
+  review_user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {system}
+    {content}
+    {questions}
+deepreview:
+  setup: |-
+    REPLACE_WITH_YOUR_PROMPT
+  sections: |-
+    REPLACE_WITH_YOUR_PROMPT
+  user: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {paper_text}
+baseline:
+  prior: |-
+    REPLACE_WITH_YOUR_PROMPT
+    {prior}

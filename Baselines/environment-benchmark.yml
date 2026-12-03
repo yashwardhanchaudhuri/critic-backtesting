@@ -1,0 +1,28 @@
+name: critic-benchmark
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch=2.5.1
+  - pytorch-cuda=12.1
+  - pip
+  - pip:
+      - openai~=1.66.3
+      - transformers~=4.46.3
+      - accelerate
+      - langchain~=0.3.21
+      - langchain-core~=0.3.46
+      - python-dotenv~=1.0.1
+      - tiktoken~=0.8.0
+      - nltk~=3.9.1
+      - numpy~=1.26.4
+      - scipy
+      - pyyaml
+      - pymupdf
+      - boto3
+      - grobid-client-python
+      - tqdm
+      - unidecode
+      - termcolor
