@@ -1,69 +1,16 @@
-"""
-core/llm_provider.py
-====================
-Unified, provider-agnostic LLM client.
-
-This is the ONLY place in the codebase that talks to LLM APIs.
-All modules use LLMProvider — no inline API calls anywhere.
-
-Supports: openai | anthropic | gemini
-
-Design principles:
-    - Single Responsibility: one class, one job (text-in/text-out)
-    - Open/Closed: add new providers without modifying existing code
-    - Dependency Inversion: callers depend on LLMProvider interface, not SDK details
-
-Usage:
-    from core import LLMProvider, AppConfig
-    provider = LLMProvider.from_config(config, config.analysis.llm)
-    response = provider.complete(system_prompt, user_prompt)
-"""
+"""Send the evaluator's prompts to the configured judge provider."""
 
 from __future__ import annotations
 
-import json
 import logging
 import time
-from contextvars import ContextVar
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
 
 from .config import AppConfig, LLMModelConfig
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Usage tracking context
-# ---------------------------------------------------------------------------
-# Set this before any LLM calls in a pipeline run so that every call appends
-# a record to runs/<session_id>/llm_usage.jsonl automatically.
-#
-# Usage:
-#   from core.llm_provider import set_usage_context
-#   set_usage_context(session_id="abc123", runs_dir=Path("runs"))
-#
-_usage_ctx: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_usage_ctx", default=None)
-
-
-def set_usage_context(session_id: str, runs_dir: Path) -> None:
-    """Activate per-call token logging for the current async/thread context."""
-    _usage_ctx.set({"session_id": session_id, "runs_dir": Path(runs_dir)})
-
-
-def clear_usage_context() -> None:
-    """Deactivate token logging."""
-    _usage_ctx.set(None)
-
 
 class LLMProvider:
-    """
-    Provider-agnostic text completion client.
-
-    Instantiate via from_config() for proper key resolution,
-    or directly with explicit parameters.
-    """
-
     def __init__(
         self,
         provider: str,
@@ -81,160 +28,49 @@ class LLMProvider:
         self.max_tokens = max_tokens
         self.max_retries = max_retries
         self.retry_backoff = retry_backoff
-        self._usage_records: list[Dict[str, Any]] = []
-        self._validate_provider()
+        clients = {
+            "openai": self._call_openai,
+            "anthropic": self._call_anthropic,
+            "gemini": self._call_gemini,
+        }
+        if self.provider not in clients:
+            raise ValueError(f"Unknown judge provider: {self.provider!r}")
+        self._call = clients[self.provider]
 
     @classmethod
-    def from_config(
-        cls,
-        app_config: AppConfig,
-        llm_config: LLMModelConfig,
-        max_retries: int = 3,
-        retry_backoff: float = 2.0,
-    ) -> "LLMProvider":
-        """
-        Create an LLMProvider from AppConfig + LLMModelConfig.
-
-        Resolves API key from AppConfig.api_keys based on provider name.
-        """
+    def from_config(cls, app_config: AppConfig, llm_config: LLMModelConfig) -> LLMProvider:
         return cls(
             provider=llm_config.provider,
             model=llm_config.model,
             api_key=app_config.get_api_key(llm_config.provider),
             temperature=llm_config.temperature,
             max_tokens=llm_config.max_tokens,
-            max_retries=max_retries,
-            retry_backoff=retry_backoff,
         )
-
-    # ------------------------------------------------------------------
-    # Public interface
-    # ------------------------------------------------------------------
 
     def complete(self, system: str, user: str, *, call_label: str = "") -> str:
-        """
-        Single system+user turn with automatic retry.
-
-        Returns:
-            Raw text response from the model.
-
-        Raises:
-            RuntimeError: If all retries fail.
-        """
-        last_error = None
+        last_error = ""
         for attempt in range(1, self.max_retries + 1):
             try:
-                logger.debug(
-                    "[%s/%s] attempt %d/%d",
-                    self.provider, self.model, attempt, self.max_retries,
-                )
-                t0 = time.time()
-                result, usage = self._dispatch(system, user)
-                elapsed = time.time() - t0
-                logger.info(
-                    "[%s/%s] %d chars in %.1fs",
-                    self.provider, self.model, len(result), elapsed,
-                )
-                self._usage_records.append(
-                    {
-                        "call_label": call_label,
-                        "provider": self.provider,
-                        "model": self.model,
-                        "prompt_tokens": usage.get("prompt_tokens"),
-                        "completion_tokens": usage.get("completion_tokens"),
-                        "total_tokens": usage.get("total_tokens"),
-                        "elapsed_seconds": round(elapsed, 2),
-                    }
-                )
-                self._log_usage(
-                    call_label=call_label,
-                    system_chars=len(system),
-                    user_chars=len(user),
-                    response_chars=len(result),
-                    elapsed_s=round(elapsed, 2),
-                    usage=usage,
-                )
-                return result
-            except Exception as e:
-                last_error = e
+                return self._call(system, user)
+            except Exception as error:
+                last_error = str(error)
+                if self.api_key:
+                    last_error = last_error.replace(self.api_key, "[REDACTED]")
                 logger.warning(
-                    "[%s/%s] attempt %d failed: %s",
-                    self.provider, self.model, attempt, e,
+                    "%s/%s %s attempt %d: %s",
+                    self.provider, self.model, call_label or "completion", attempt, last_error,
                 )
                 if attempt < self.max_retries:
-                    sleep_time = self.retry_backoff * attempt
-                    err_text = str(e).lower()
-                    if self.provider == "anthropic" and (
-                        "rate limit" in err_text
-                        or "rate_limit" in err_text
-                        or "429" in err_text
-                        or "tokens per minute" in err_text
+                    delay = self.retry_backoff * attempt
+                    message = last_error.lower()
+                    if self.provider == "anthropic" and any(
+                        term in message for term in ("rate limit", "rate_limit", "429", "tokens per minute")
                     ):
-                        sleep_time = max(sleep_time, 60.0)
-                        logger.warning(
-                            "[%s/%s] Anthropic rate limit detected, backing off %.0fs",
-                            self.provider,
-                            self.model,
-                            sleep_time,
-                        )
-                    time.sleep(sleep_time)
+                        delay = max(delay, 60.0)
+                    time.sleep(delay)
+        raise RuntimeError(f"{self.provider}/{self.model} judge call failed: {last_error}")
 
-        raise RuntimeError(
-            f"[{self.provider}/{self.model}] All {self.max_retries} retries failed. "
-            f"Last error: {last_error}"
-        )
-
-    def complete_raw(self, prompt: str) -> str:
-        """
-        Single-prompt completion (no system/user split).
-        Useful for providers that don't distinguish roles.
-        """
-        return self.complete(system="", user=prompt)
-
-    @property
-    def display_name(self) -> str:
-        return f"{self.provider}/{self.model}"
-
-    @property
-    def usage_records(self) -> list[Dict[str, Any]]:
-        return [record.copy() for record in self._usage_records]
-
-    @property
-    def usage_summary(self) -> Dict[str, Any]:
-        return {
-            "prompt_tokens": sum(
-                int(record.get("prompt_tokens") or 0) for record in self._usage_records
-            ),
-            "completion_tokens": sum(
-                int(record.get("completion_tokens") or 0) for record in self._usage_records
-            ),
-            "total_tokens": sum(
-                int(record.get("total_tokens") or 0) for record in self._usage_records
-            ),
-            "calls": len(self._usage_records),
-            "api_elapsed_seconds": round(
-                sum(float(record.get("elapsed_seconds") or 0) for record in self._usage_records),
-                2,
-            ),
-        }
-
-    # ------------------------------------------------------------------
-    # Provider dispatch
-    # ------------------------------------------------------------------
-
-    def _dispatch(self, system: str, user: str) -> Tuple[str, Dict[str, Any]]:
-        """Route to the appropriate provider implementation."""
-        dispatch = {
-            "openai": self._call_openai,
-            "anthropic": self._call_anthropic,
-            "gemini": self._call_gemini,
-        }
-        fn = dispatch.get(self.provider)
-        if not fn:
-            raise ValueError(f"Unknown provider: {self.provider}")
-        return fn(system, user)
-
-    def _call_openai(self, system: str, user: str) -> Tuple[str, Dict[str, Any]]:
+    def _call_openai(self, system: str, user: str) -> str:
         import openai
 
         client = openai.OpenAI(api_key=self.api_key)
@@ -242,39 +78,22 @@ class LLMProvider:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": user})
-
-        kwargs = dict(
-            model=self.model,
-            messages=messages,
-        )
-        # GPT-6 Luna accepts only the API's default temperature.
+        kwargs = {"model": self.model, "messages": messages}
+        # GPT-6 Luna uses the API's default temperature.
         if self.model != "gpt-6-luna":
             kwargs["temperature"] = self.temperature
         try:
-            resp = client.chat.completions.create(
-                **kwargs, max_completion_tokens=self.max_tokens
-            )
-        except openai.BadRequestError as e:
-            if "max_completion_tokens" in str(e):
-                resp = client.chat.completions.create(
-                    **kwargs, max_tokens=self.max_tokens
-                )
-            else:
+            reply = client.chat.completions.create(**kwargs, max_completion_tokens=self.max_tokens)
+        except openai.BadRequestError as error:
+            if "max_completion_tokens" not in str(error):
                 raise
-        text = resp.choices[0].message.content.strip()
-        u = resp.usage or {}
-        usage = {
-            "prompt_tokens": getattr(u, "prompt_tokens", None),
-            "completion_tokens": getattr(u, "completion_tokens", None),
-            "total_tokens": getattr(u, "total_tokens", None),
-        }
-        return text, usage
+            reply = client.chat.completions.create(**kwargs, max_tokens=self.max_tokens)
+        return reply.choices[0].message.content.strip()
 
-    def _call_anthropic(self, system: str, user: str) -> Tuple[str, Dict[str, Any]]:
+    def _call_anthropic(self, system: str, user: str) -> str:
         import anthropic
 
         client = anthropic.Anthropic(api_key=self.api_key)
-        full_text = ""
         with client.messages.stream(
             model=self.model,
             max_tokens=self.max_tokens,
@@ -282,86 +101,18 @@ class LLMProvider:
             system=system or "You are a helpful assistant.",
             messages=[{"role": "user", "content": user}],
         ) as stream:
-            for chunk in stream.text_stream:
-                full_text += chunk
-        final = stream.get_final_message()
-        u = getattr(final, "usage", None)
-        usage = {
-            "prompt_tokens": getattr(u, "input_tokens", None) if u else None,
-            "completion_tokens": getattr(u, "output_tokens", None) if u else None,
-            "total_tokens": (
-                (getattr(u, "input_tokens", 0) or 0) + (getattr(u, "output_tokens", 0) or 0)
-            ) if u else None,
-        }
-        return full_text.strip(), usage
+            return "".join(stream.text_stream).strip()
 
-    def _call_gemini(self, system: str, user: str) -> Tuple[str, Dict[str, Any]]:
+    def _call_gemini(self, system: str, user: str) -> str:
         import google.generativeai as genai
 
         genai.configure(api_key=self.api_key)
-        model = genai.GenerativeModel(
-            model_name=self.model,
-            system_instruction=system if system else None,
+        model = genai.GenerativeModel(model_name=self.model, system_instruction=system or None)
+        reply = model.generate_content(
+            user,
+            generation_config=genai.GenerationConfig(
+                max_output_tokens=self.max_tokens,
+                temperature=self.temperature,
+            ),
         )
-        gen_cfg = genai.GenerationConfig(
-            max_output_tokens=self.max_tokens,
-            temperature=self.temperature,
-        )
-        resp = model.generate_content(user, generation_config=gen_cfg)
-        u = getattr(resp, "usage_metadata", None)
-        usage = {
-            "prompt_tokens": getattr(u, "prompt_token_count", None) if u else None,
-            "completion_tokens": getattr(u, "candidates_token_count", None) if u else None,
-            "total_tokens": getattr(u, "total_token_count", None) if u else None,
-        }
-        return resp.text.strip(), usage
-
-    # ------------------------------------------------------------------
-    # Usage logging
-    # ------------------------------------------------------------------
-
-    def _log_usage(
-        self,
-        call_label: str,
-        system_chars: int,
-        user_chars: int,
-        response_chars: int,
-        elapsed_s: float,
-        usage: Dict[str, Any],
-    ) -> None:
-        """Append one JSON line to runs/<session_id>/llm_usage.jsonl if context is set."""
-        ctx = _usage_ctx.get()
-        if not ctx:
-            return
-        record = {
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "session_id": ctx["session_id"],
-            "provider": self.provider,
-            "model": self.model,
-            "label": call_label or "unlabelled",
-            "prompt_tokens": usage.get("prompt_tokens"),
-            "completion_tokens": usage.get("completion_tokens"),
-            "total_tokens": usage.get("total_tokens"),
-            "system_chars": system_chars,
-            "user_chars": user_chars,
-            "response_chars": response_chars,
-            "elapsed_s": elapsed_s,
-        }
-        try:
-            log_path = ctx["runs_dir"] / ctx["session_id"] / "llm_usage.jsonl"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            with log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record) + "\n")
-        except Exception as e:
-            logger.warning("Failed to write llm_usage.jsonl: %s", e)
-
-    # ------------------------------------------------------------------
-    # Validation
-    # ------------------------------------------------------------------
-
-    def _validate_provider(self) -> None:
-        valid = {"openai", "anthropic", "gemini"}
-        if self.provider not in valid:
-            raise ValueError(
-                f"provider must be one of {valid}, got: {self.provider!r}"
-            )
+        return reply.text.strip()

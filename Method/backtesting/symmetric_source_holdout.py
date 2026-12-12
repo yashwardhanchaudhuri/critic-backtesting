@@ -3,25 +3,19 @@
 
 For each paper and each source, this program constructs a frozen inventory from
 all remaining sources and asks a method-blinded judge whether the held-out
-critique catches each concern. Missing source outputs are rejected: this release
-entry point performs no imputation.
+critique catches each concern.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from workspace_paths import ARTIFACT_ROOT
-from core.prompts import PromptCatalog, load_prompts, add_prompt_argument
-
 import argparse
 import hashlib
 import json
+from pathlib import Path
 import random
 import re
 import statistics
+import sys
 from typing import Any
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -30,9 +24,8 @@ if str(PACKAGE_ROOT) not in sys.path:
 
 from core.config import load_config  # noqa: E402
 from core.llm_provider import LLMProvider  # noqa: E402
-
-
-
+from core.prompts import PromptCatalog, add_prompt_argument, load_prompts  # noqa: E402
+from workspace_paths import ARTIFACT_ROOT  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -196,7 +189,6 @@ def bootstrap_ci(values: list[float], draws: int, seed: int = 27) -> list[float]
 
 def main() -> None:
     args = parse_args()
-    prompts = load_prompts(args.prompts)
     manifest_path = args.manifest.resolve()
     papers = load_manifest(manifest_path)
     if args.bootstrap_draws < 1:
@@ -204,6 +196,7 @@ def main() -> None:
     if args.validate_only:
         print(f"Validated {len(papers)} papers and {len(papers[0]['sources'])} paired sources; no API calls.")
         return
+    prompts = load_prompts(args.prompts)
     frozen = (ARTIFACT_ROOT / "Results/frozen").resolve()
     if args.output_dir.resolve() == frozen or frozen in args.output_dir.resolve().parents:
         raise ValueError("Output must be outside Results/frozen")

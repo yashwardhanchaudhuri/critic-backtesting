@@ -4,10 +4,8 @@
       "paper_id": "paper-001",
       "title": "Example paper",
       "sources": {
-        "AGIP": "inputs/paper-001/agip.txt",
-        "Base critic": "inputs/paper-001/base.txt",
-        "Comparator": "inputs/paper-001/comparator.txt",
-        "Human reviews": "inputs/paper-001/human.txt"
+        "A": "source_a.txt",
+        "B": "source_b.txt"
       }
     }
   ]
