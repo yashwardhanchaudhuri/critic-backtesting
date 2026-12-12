@@ -245,9 +245,11 @@ class LLMProvider:
 
         kwargs = dict(
             model=self.model,
-            temperature=self.temperature,
             messages=messages,
         )
+        # GPT-6 Luna accepts only the API's default temperature.
+        if self.model != "gpt-6-luna":
+            kwargs["temperature"] = self.temperature
         try:
             resp = client.chat.completions.create(
                 **kwargs, max_completion_tokens=self.max_tokens
